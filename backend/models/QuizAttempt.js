@@ -21,6 +21,23 @@ const QuizAttempt = sequelize.define(
       type: DataTypes.FLOAT,
       allowNull: false,
     },
+    originalScore: {
+      type: DataTypes.FLOAT,
+      allowNull: true,
+    },
+    acceptedRevisionId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+    },
+    currentRevisionNumber: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 1,
+    },
+    regradedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+    },
     totalQuestions: {
       type: DataTypes.INTEGER,
       allowNull: false,

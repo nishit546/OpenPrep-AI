@@ -29,7 +29,7 @@ const {
   getOmrTemplate,
 } = require('../controllers/quizController');
 const { generateQuizFromPdf } = require('../controllers/pdfQuizController');
-const { protect } = require('../middleware/auth');
+const { protect, authorize } = require('../middleware/auth');
 const telemetryAuth = require('../middleware/telemetryAuth');
 const { aiLimiter } = require('../middleware/rateLimiter');
 const { aiSanitizer } = require('../middleware/aiSanitizer');
@@ -669,6 +669,23 @@ router.get('/:id/bookmarks', protect, checkOwnership('Quiz'), getQuizBookmarks);
  *         description: Quiz not found
  */
 router.post('/:id/bookmarks/toggle', protect, checkOwnership('Quiz'), toggleQuizBookmark);
+
+const {
+  previewQuizRegrade,
+  approveAndRunQuizRegrade,
+  resumeQuizRegradeJob,
+  getQuizRegradeJob,
+  getAttemptAuditRevisions,
+  getStudentAttemptRevisions,
+} = require('../controllers/quizRegradeController');
+
+// Audited quiz regrading & grade revision routes
+router.get('/regrade-jobs/:jobId', protect, authorize('admin', 'contributor'), getQuizRegradeJob);
+router.post('/regrade-jobs/:jobId/resume', protect, authorize('admin', 'contributor'), resumeQuizRegradeJob);
+router.get('/attempts/:attemptId/revisions/audit', protect, authorize('admin', 'contributor'), getAttemptAuditRevisions);
+router.get('/attempts/:attemptId/revisions', protect, getStudentAttemptRevisions);
+router.post('/:id/regrade/preview', protect, authorize('admin', 'contributor'), previewQuizRegrade);
+router.post('/:id/regrade', protect, authorize('admin', 'contributor'), approveAndRunQuizRegrade);
 
 const { getOmrSheetPdf, getAnswerKeyPdf } = require('../controllers/omrController');
 router.get('/:id/omr-sheet.pdf', getOmrSheetPdf);
