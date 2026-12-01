@@ -1,7 +1,14 @@
 import React, { useState, useEffect } from 'react';
 
-const SectionalTimer = ({ durationMinutes, activeSection, onSectionExpired, onTimeUpdate, initialTimeLeft }) => {
-  const [timeLeft, setTimeLeft] = useState(initialTimeLeft || durationMinutes * 60);
+const SectionalTimer = ({
+  durationMinutes,
+  activeSection,
+  onSectionExpired,
+  onTimeUpdate,
+  initialTimeLeft,
+  isPaused = false,
+}) => {
+  const [timeLeft, setTimeLeft] = useState(initialTimeLeft ?? durationMinutes * 60);
 
   useEffect(() => {
     // Sync time left when activeSection changes (unless initialTimeLeft is provided)
@@ -13,9 +20,11 @@ const SectionalTimer = ({ durationMinutes, activeSection, onSectionExpired, onTi
   }, [activeSection, durationMinutes, initialTimeLeft]);
 
   useEffect(() => {
+    if (isPaused) return undefined;
+
     if (timeLeft <= 0) {
       onSectionExpired();
-      return;
+      return undefined;
     }
 
     const timer = setInterval(() => {
@@ -29,7 +38,7 @@ const SectionalTimer = ({ durationMinutes, activeSection, onSectionExpired, onTi
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [timeLeft, onSectionExpired, onTimeUpdate]);
+  }, [timeLeft, isPaused, onSectionExpired, onTimeUpdate]);
 
   const formatTime = (seconds) => {
     const m = Math.floor(seconds / 60);
@@ -50,7 +59,9 @@ const SectionalTimer = ({ durationMinutes, activeSection, onSectionExpired, onTi
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
       </svg>
       <div className="flex flex-col">
-        <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">Time Remaining</span>
+        <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">
+          {isPaused ? 'Paused (Break)' : 'Time Remaining'}
+        </span>
         <span className="text-lg font-bold font-mono leading-none mt-0.5">{formatTime(timeLeft)}</span>
       </div>
     </div>
