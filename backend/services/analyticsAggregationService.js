@@ -30,6 +30,24 @@ function applyEventToProgressState(state, event) {
     if (score > next.completionPercentage) {
       next.completionPercentage = Math.min(score, 100);
     }
+  } else if (event.eventType === 'quiz_regrade') {
+    const { attemptId, newScore, date } = event.payload;
+    const idx = next.quizScores.findIndex((entry) => String(entry.attempt) === String(attemptId));
+    if (idx >= 0) {
+      next.quizScores[idx] = {
+        ...next.quizScores[idx],
+        score: newScore,
+        regradedAt: date || event.createdAt,
+      };
+    } else {
+      next.quizScores.push({ attempt: attemptId, score: newScore, date: date || event.createdAt });
+    }
+    if (next.quizScores.length > 0) {
+      next.completionPercentage = Math.min(
+        100,
+        Math.max(...next.quizScores.map((entry) => Number(entry.score) || 0))
+      );
+    }
   } else if (event.eventType === 'flashcard_review') {
     if (event.payload.mastered) {
       next.flashcardsMastered += 1;
@@ -152,6 +170,34 @@ async function recordQuizAttemptEvent({ userId, subject, topic = null, attemptId
 }
 
 /**
+ * Idempotently applies an accepted quiz regrade revision onto the user's
+ * Progress aggregate. Keyed by `revisionId` so retries or concurrent workers
+ * apply each grade correction at most once.
+ */
+async function recordQuizRegradeEvent(
+  { userId, subject, topic = null, attemptId, revisionId, previousScore, newScore },
+  options = {}
+) {
+  return recordLearningEvent(
+    {
+      userId,
+      subject,
+      topic,
+      eventType: 'quiz_regrade',
+      sourceId: revisionId,
+      payload: {
+        attemptId,
+        revisionId,
+        previousScore,
+        newScore,
+        date: new Date(),
+      },
+    },
+    options
+  );
+}
+
+/**
  * Records a flashcard review as a learning event. Callers that already
  * have a stable id for the review (e.g. from a client-supplied
  * idempotency key) should pass it as `reviewId`; otherwise one is
@@ -235,6 +281,7 @@ module.exports = {
   applyEventToProgressState,
   recordLearningEvent,
   recordQuizAttemptEvent,
+  recordQuizRegradeEvent,
   recordFlashcardReviewEvent,
   rebuildProgressForUser,
 };

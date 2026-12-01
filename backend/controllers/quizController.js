@@ -570,6 +570,7 @@ exports.submitQuizAttempt = async (req, res, next) => {
           user: req.user.id,
           quiz: quiz.id,
           score,
+          originalScore: score,
           totalQuestions,
           answers: evaluatedAnswers,
           timeSpent: timeSpent || 0,
