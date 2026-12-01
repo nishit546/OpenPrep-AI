@@ -26,6 +26,25 @@ const MockExamSession = sequelize.define(
       type: DataTypes.DATE,
       allowNull: true,
     },
+    timingPolicy: {
+      type: DataTypes.JSONB,
+      allowNull: false,
+      defaultValue: {},
+    },
+    pausedSeconds: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 0,
+    },
+    pauseStartedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+    },
+    timingEvents: {
+      type: DataTypes.JSONB,
+      allowNull: false,
+      defaultValue: [],
+    },
     status: {
       type: DataTypes.ENUM('started', 'submitted', 'expired'),
       defaultValue: 'started',
