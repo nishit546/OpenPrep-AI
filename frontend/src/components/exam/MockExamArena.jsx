@@ -21,6 +21,14 @@ const MOCK_QUESTIONS = [
 const SECTIONS = ['physics', 'chemistry', 'mathematics'];
 const SECTION_DURATIONS = { physics: 60, chemistry: 60, mathematics: 60 }; // 60 minutes each
 
+const getAuthHeaders = () => {
+  const token =
+    typeof window !== 'undefined' && window.localStorage && typeof window.localStorage.getItem === 'function'
+      ? window.localStorage.getItem('token')
+      : null;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
+
 const MockExamArena = ({ examId = 'exam_test_123' }) => {
   const containerRef = useRef(null);
 
@@ -38,6 +46,30 @@ const MockExamArena = ({ examId = 'exam_test_123' }) => {
   const [showWarningModal, setShowWarningModal] = useState(false);
   const [showScorecard, setShowScorecard] = useState(null); // scorecard data
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [timingMeta, setTimingMeta] = useState({
+    timingCategory: 'standard',
+    isAccommodated: false,
+    accommodation: { extraTimePercent: 0, breakSeconds: 0 },
+    breakRemainingSeconds: 0,
+    isPaused: false,
+  });
+
+  const applyTimingPayload = (timing) => {
+    if (!timing) return;
+    if (timing.elapsedTimeLeft !== undefined) {
+      setElapsedTimeLeft(timing.elapsedTimeLeft);
+    }
+    if (timing.activeSectionIndex !== undefined) {
+      setActiveSectionIndex(timing.activeSectionIndex);
+    }
+    setTimingMeta((prev) => ({
+      timingCategory: timing.timingCategory || prev.timingCategory,
+      isAccommodated: timing.isAccommodated ?? prev.isAccommodated,
+      accommodation: timing.accommodation || prev.accommodation,
+      breakRemainingSeconds: timing.breakRemainingSeconds ?? prev.breakRemainingSeconds,
+      isPaused: timing.isPaused ?? prev.isPaused,
+    }));
+  };
 
   const activeSection = SECTIONS[activeSectionIndex];
   const sectionQuestions = MOCK_QUESTIONS.filter((q) => q.section === activeSection);
@@ -47,8 +79,7 @@ const MockExamArena = ({ examId = 'exam_test_123' }) => {
   useEffect(() => {
     const initializeSession = async () => {
       try {
-        const token = localStorage.getItem('token');
-        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const headers = getAuthHeaders();
 
         // Try to recover state from IndexedDB
         const localSession = await getExamState(examId);
@@ -72,7 +103,11 @@ const MockExamArena = ({ examId = 'exam_test_123' }) => {
             initialAnswers[q.id] = { selectedOption: null, status: 'unvisited' };
           });
           setAnswers(initialAnswers);
-          setElapsedTimeLeft(SECTION_DURATIONS[SECTIONS[0]] * 60);
+          if (res.data.data.timing) {
+            applyTimingPayload(res.data.data.timing);
+          } else {
+            setElapsedTimeLeft(SECTION_DURATIONS[SECTIONS[0]] * 60);
+          }
         }
       } catch (err) {
         console.error('Failed to initialize mock exam session:', err);
@@ -105,8 +140,7 @@ const MockExamArena = ({ examId = 'exam_test_123' }) => {
 
     const heartbeatInterval = setInterval(async () => {
       try {
-        const token = localStorage.getItem('token');
-        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const headers = getAuthHeaders();
         await axios.post(`/api/mock-exams/${sessionId}/heartbeat`, {
           answers,
           violationsCount,
@@ -124,12 +158,11 @@ const MockExamArena = ({ examId = 'exam_test_123' }) => {
     const handleOnline = async () => {
       if (!sessionId || showScorecard) return;
       try {
-        const token = localStorage.getItem('token');
-        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const headers = getAuthHeaders();
         // Sync with backend to get the authoritative remaining time
         const res = await axios.get(`/api/mock-exams/${sessionId}/sync`, { headers });
-        if (res.data && res.data.success && res.data.data.elapsedTimeLeft !== undefined) {
-          setElapsedTimeLeft(res.data.data.elapsedTimeLeft);
+        if (res.data && res.data.success && res.data.data) {
+          applyTimingPayload(res.data.data);
         }
       } catch (err) {
         console.error('Failed to resync timer after reconnection:', err);
@@ -257,12 +290,29 @@ const MockExamArena = ({ examId = 'exam_test_123' }) => {
     }
   };
 
+  // Toggle bounded break
+  const handleToggleBreak = async () => {
+    if (!sessionId || showScorecard) return;
+    try {
+      const headers = getAuthHeaders();
+      const action = timingMeta.isPaused ? 'end' : 'start';
+      const res = await axios.post(`/api/mock-exams/${sessionId}/break`, { action }, { headers });
+      if (res.data && res.data.success && res.data.data) {
+        applyTimingPayload(res.data.data);
+      }
+    } catch (err) {
+      console.error('Failed to toggle exam break:', err);
+    }
+  };
+
   // Section expiry transition
   const handleSectionExpired = () => {
     if (activeSectionIndex < SECTIONS.length - 1) {
       setActiveSectionIndex((prev) => prev + 1);
       setCurrentQuestionIndex(0);
-      setElapsedTimeLeft(SECTION_DURATIONS[SECTIONS[activeSectionIndex + 1]] * 60);
+      const baseSeconds = SECTION_DURATIONS[SECTIONS[activeSectionIndex + 1]] * 60;
+      const extraPercent = timingMeta.accommodation?.extraTimePercent || 0;
+      setElapsedTimeLeft(Math.round(baseSeconds * (1 + extraPercent / 100)));
     } else {
       triggerSubmit(false);
     }
@@ -274,8 +324,7 @@ const MockExamArena = ({ examId = 'exam_test_123' }) => {
     setIsSubmitting(true);
 
     try {
-      const token = localStorage.getItem('token');
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const headers = getAuthHeaders();
 
       const res = await axios.post(`/api/mock-exams/${sessionId}/submit`, {
         answers,
@@ -331,7 +380,21 @@ const MockExamArena = ({ examId = 'exam_test_123' }) => {
             </svg>
           </div>
           <h2 className="text-3xl font-extrabold text-slate-900 dark:text-white mb-2">Mock Attempt Scorecard</h2>
-          <p className="text-slate-500 dark:text-slate-400 mb-8">Exam details, scores, and percentile aggregations</p>
+          <p className="text-slate-500 dark:text-slate-400 mb-3">Exam details, scores, and percentile aggregations</p>
+          <div className="mb-6">
+            <span
+              data-testid="scorecard-timing-badge"
+              className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${
+                showScorecard.timingCategory === 'accommodated'
+                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
+                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+              }`}
+            >
+              {showScorecard.timingCategory === 'accommodated'
+                ? `Accommodated Practice (+${showScorecard.timingPolicy?.extraTimePercent || 0}% time)`
+                : 'Standard Timed Attempt'}
+            </span>
+          </div>
 
           <div className="grid grid-cols-3 gap-4 mb-8">
             <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700">
@@ -385,9 +448,32 @@ const MockExamArena = ({ examId = 'exam_test_123' }) => {
           <div className="bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg text-xs font-bold capitalize text-slate-600 dark:text-slate-300">
             Section: {activeSection}
           </div>
+          <span
+            data-testid="exam-timing-policy-badge"
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold ${
+              timingMeta.isAccommodated
+                ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
+                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+            }`}
+          >
+            {timingMeta.isAccommodated
+              ? `Accommodated (+${timingMeta.accommodation.extraTimePercent}% time, ${Math.floor((timingMeta.accommodation.breakSeconds || 0) / 60)}m break)`
+              : 'Standard Timing'}
+          </span>
         </div>
 
         <div className="flex items-center gap-4">
+          {(timingMeta.breakRemainingSeconds > 0 || timingMeta.isPaused) && (
+            <button
+              type="button"
+              onClick={handleToggleBreak}
+              className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-white font-bold rounded-xl text-xs transition-all"
+            >
+              {timingMeta.isPaused
+                ? 'Resume Exam'
+                : `Take Break (${Math.ceil(timingMeta.breakRemainingSeconds / 60)}m left)`}
+            </button>
+          )}
           {elapsedTimeLeft !== null && (
             <SectionalTimer
               durationMinutes={SECTION_DURATIONS[activeSection]}
@@ -395,6 +481,7 @@ const MockExamArena = ({ examId = 'exam_test_123' }) => {
               onSectionExpired={handleSectionExpired}
               onTimeUpdate={setElapsedTimeLeft}
               initialTimeLeft={elapsedTimeLeft}
+              isPaused={timingMeta.isPaused}
             />
           )}
 

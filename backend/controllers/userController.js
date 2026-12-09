@@ -399,4 +399,74 @@ exports.updateNotificationSettings = async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+};
+
+// ---------------------------------------------------------------------------
+// @desc    Get user's default exam timing accommodation preferences
+// @route   GET /api/users/exam-timing-policy
+// @access  Private
+// ---------------------------------------------------------------------------
+exports.getExamTimingPolicy = async (req, res, next) => {
+  try {
+    const user = await User.findByPk(req.user.id, {
+      attributes: ['id', 'examTimingPolicy'],
+    });
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'User not found' });
+    }
+    const { validatePolicyInput } = require('../services/examTimingPolicy');
+    const policy = validatePolicyInput(user.examTimingPolicy || {});
+    res.status(200).json({
+      success: true,
+      data: {
+        ...policy,
+        timingCategory: policy.extraTimePercent > 0 || policy.breakSeconds > 0 ? 'accommodated' : 'standard',
+        updatedAt: user.examTimingPolicy?.updatedAt || null,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ---------------------------------------------------------------------------
+// @desc    Update user's exam timing accommodation preferences (applies to new attempts only)
+// @route   PUT /api/users/exam-timing-policy
+// @access  Private
+// ---------------------------------------------------------------------------
+exports.updateExamTimingPolicy = async (req, res, next) => {
+  try {
+    const { validatePolicyInput } = require('../services/examTimingPolicy');
+    let normalized;
+    try {
+      normalized = validatePolicyInput(req.body || {});
+    } catch (validationError) {
+      return res.status(400).json({
+        success: false,
+        error: validationError.message,
+      });
+    }
+
+    const user = await User.findByPk(req.user.id);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'User not found' });
+    }
+
+    const updatedPolicy = {
+      ...normalized,
+      updatedAt: new Date().toISOString(),
+    };
+    user.examTimingPolicy = updatedPolicy;
+    await user.save();
+
+    res.status(200).json({
+      success: true,
+      data: {
+        ...updatedPolicy,
+        timingCategory: updatedPolicy.extraTimePercent > 0 || updatedPolicy.breakSeconds > 0 ? 'accommodated' : 'standard',
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
 };

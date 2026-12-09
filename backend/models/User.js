@@ -40,6 +40,11 @@ const User = sequelize.define(
       type: DataTypes.ENUM('student', 'contributor', 'admin'),
       defaultValue: 'student',
     },
+    examTimingPolicy: {
+      type: DataTypes.JSONB,
+      allowNull: true,
+      defaultValue: null,
+    },
     provider: {
       type: DataTypes.STRING,
       defaultValue: 'local',

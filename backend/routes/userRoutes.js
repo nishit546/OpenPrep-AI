@@ -9,6 +9,8 @@ const {
   updateTimezone,
   getDashboardLayout,
   updateDashboardLayout,
+  getExamTimingPolicy,
+  updateExamTimingPolicy,
 } = require('../controllers/userController');
 const { exportAccountData, deleteAccount } = require('../controllers/accountDataController');
 const { protect } = require('../middleware/auth');
@@ -284,5 +286,8 @@ const {
 
 router.put('/notifications/integrations', protect, updateNotificationIntegrations);
 router.post('/notifications/integrations/test', protect, testNotificationIntegration);
+
+router.get('/exam-timing-policy', protect, getExamTimingPolicy);
+router.put('/exam-timing-policy', protect, updateExamTimingPolicy);
 
 module.exports = router;
