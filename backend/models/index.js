@@ -80,6 +80,8 @@ const Question = require('./Question');
 const QuestionComment = require('./QuestionComment');
 const Quiz = require('./Quiz');
 const QuizAttempt = require('./QuizAttempt');
+const QuizGradeRevision = require('./QuizGradeRevision');
+const QuizRegradeJob = require('./QuizRegradeJob');
 const QuizBookmark = require('./QuizBookmark');
 const QuizTelemetryEvent = require('./QuizTelemetryEvent');
 const QuizValidationLog = require('./QuizValidationLog');
@@ -299,6 +301,10 @@ QuizAttempt.belongsTo(User, { foreignKey: 'user', as: 'userRef' });
 QuizAttempt.belongsTo(Quiz, { foreignKey: 'quiz', as: 'quizRef', onDelete: 'CASCADE' });
 QuizAttempt.hasOne(ExamIntegrityReport, { foreignKey: 'quizAttemptId', as: 'integrityReport', onDelete: 'CASCADE' });
 ExamIntegrityReport.belongsTo(QuizAttempt, { foreignKey: 'quizAttemptId', as: 'attemptRef' });
+QuizAttempt.hasMany(QuizGradeRevision, { foreignKey: 'attemptId', as: 'gradeRevisions', onDelete: 'CASCADE' });
+QuizGradeRevision.belongsTo(QuizAttempt, { foreignKey: 'attemptId', as: 'attemptRef' });
+QuizRegradeJob.hasMany(QuizGradeRevision, { foreignKey: 'regradeJobId', as: 'revisions', onDelete: 'SET NULL' });
+QuizGradeRevision.belongsTo(QuizRegradeJob, { foreignKey: 'regradeJobId', as: 'regradeJob' });
 ExamIntegrityReport.belongsTo(User, { foreignKey: 'userId', as: 'userRef' });
 
 // Note associations
@@ -527,6 +533,8 @@ module.exports = {
   Quiz,
   QuizAttempt,
   QuizBookmark,
+  QuizGradeRevision,
+  QuizRegradeJob,
   QuizTelemetryEvent,
   QuizValidationLog,
   ReadinessSnapshot,
