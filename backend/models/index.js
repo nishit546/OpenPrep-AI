@@ -499,6 +499,7 @@ module.exports = {
   Feedback,
   Flashcard,
   FlashcardDeck,
+  FlashcardImportPlan,
   FlashcardReviewHistory,
   FlashcardSchedulingState,
   FocusSession,
