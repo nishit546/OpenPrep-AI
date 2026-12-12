@@ -53,6 +53,7 @@ const FactualityVerificationLog = require('./FactualityVerificationLog');
 const Feedback = require('./Feedback');
 const Flashcard = require('./Flashcard');
 const FlashcardDeck = require('./FlashcardDeck');
+const FlashcardImportPlan = require('./FlashcardImportPlan');
 const FlashcardReviewHistory = require('./FlashcardReviewHistory');
 const FlashcardSchedulingState = require('./FlashcardSchedulingState');
 const FocusSession = require('./FocusSession');

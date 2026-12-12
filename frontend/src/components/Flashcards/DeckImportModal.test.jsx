@@ -70,4 +70,120 @@ describe('DeckImportModal', () => {
       );
     });
   });
+
+  it('supports validated preview, conflict resolution, and stale-deck preview recovery', async () => {
+    // 1st preview returns a conflict and a validation error
+    API.post
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            planId: 'plan-1',
+            planVersion: '1.0',
+            deckId: 'deck-1',
+            baseRevision: 'v1:old',
+            summary: { newCount: 0, exactDuplicateCount: 0, conflictCount: 1, invalidCount: 1 },
+            errors: [{ row: 2, message: 'Row 2 is missing a back/answer.' }],
+            items: [
+              {
+                rowNumber: 1,
+                conflictId: 'row_1',
+                status: 'conflict',
+                action: 'skip',
+                allowedActions: ['skip', 'replace', 'keep_both'],
+                card: { front: 'Osmosis', back: 'New answer' },
+                existingCard: { id: 'c1', front: 'Osmosis', back: 'Old answer' },
+              },
+            ],
+          },
+        },
+      })
+      // 1st commit fails with 409 STALE_DECK_REVISION
+      .mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: {
+            success: false,
+            code: 'STALE_DECK_REVISION',
+            message: 'Deck changed since preview. Refresh preview.',
+          },
+        },
+      })
+      // Refresh preview returns updated revision v2:fresh
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            planId: 'plan-2',
+            planVersion: '1.0',
+            deckId: 'deck-1',
+            baseRevision: 'v2:fresh',
+            summary: { newCount: 0, exactDuplicateCount: 0, conflictCount: 1, invalidCount: 0 },
+            errors: [],
+            items: [
+              {
+                rowNumber: 1,
+                conflictId: 'row_1',
+                status: 'conflict',
+                action: 'skip',
+                allowedActions: ['skip', 'replace', 'keep_both'],
+                card: { front: 'Osmosis', back: 'New answer' },
+                existingCard: { id: 'c1', front: 'Osmosis', back: 'Updated old answer' },
+              },
+            ],
+          },
+        },
+      })
+      // 2nd commit succeeds
+      .mockResolvedValueOnce({
+        data: { success: true, data: { planId: 'plan-2', deckId: 'deck-1', createdCount: 0, replacedCount: 1 } },
+      });
+
+    const onImportSuccess = vi.fn();
+    render(
+      <DeckImportModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onImportSuccess={onImportSuccess}
+        defaultDeckId="deck-1"
+      />
+    );
+
+    fireEvent.click(screen.getByText(/Quizlet/i));
+    fireEvent.change(screen.getByPlaceholderText(/Term 1/i), {
+      target: { value: 'Osmosis\tNew answer\nBadLine' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Preview & Validate/i }));
+
+    expect(await screen.findByText(/Row 2: Row 2 is missing a back\/answer\./i)).toBeInTheDocument();
+    expect(screen.getByText(/Conflicting Answers/i)).toBeInTheDocument();
+
+    // Select 'replace' for the conflict
+    const select = screen.getByLabelText(/Resolution for Osmosis/i);
+    fireEvent.change(select, { target: { value: 'replace' } });
+
+    // Commit fails with stale deck revision
+    fireEvent.click(screen.getByRole('button', { name: /Commit Import/i }));
+    expect(await screen.findByText(/Deck changed since preview/i)).toBeInTheDocument();
+
+    // Recover by clicking Refresh Preview
+    fireEvent.click(screen.getByRole('button', { name: /Refresh Preview/i }));
+    expect(await screen.findByText(/Plan v1\.0 \(v2:fresh\)/i)).toBeInTheDocument();
+
+    // Preserved conflict resolution 'replace' is sent on retry commit
+    fireEvent.click(screen.getByRole('button', { name: /Commit Import/i }));
+
+    await waitFor(() => {
+      expect(API.post).toHaveBeenLastCalledWith(
+        '/deck-import/finalize',
+        expect.objectContaining({
+          planId: 'plan-2',
+          expectedRevision: 'v2:fresh',
+          resolutions: { row_1: 'replace' },
+        })
+      );
+      expect(onImportSuccess).toHaveBeenCalled();
+    });
+  });
 });
