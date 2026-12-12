@@ -37,6 +37,11 @@ const FlashcardDeck = sequelize.define(
       type: DataTypes.INTEGER,
       defaultValue: 0,
     },
+    revision: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 1,
+    },
   },
   {
     timestamps: true,

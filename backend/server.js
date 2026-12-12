@@ -476,6 +476,7 @@ app.use('/api/flashcards', flashcardRoutes);
 app.use('/api/factuality', require('./routes/factualityRoutes'));
 app.use('/api/flashcard-decks', flashcardDeckRoutes);
 app.use('/api/decks', require('./routes/publicDeckRoutes'));
+app.use('/api/deck-import', require('./routes/deckImportRoutes'));
 app.use('/api/share', shareRoutes);
 app.use('/api', whiteboardRoutes);
 app.use('/api', mockExamRoutes);
