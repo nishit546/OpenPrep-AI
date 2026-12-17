@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {
   detectDelimiters,
   parseQuizletText,
+  parseQuizletWithLocations,
   formatQuizletExport,
   extractClozeDeletions,
 } = require('../../services/quizletImportService');
@@ -72,4 +73,19 @@ test('formatQuizletExport creates clean TSV with optional tags', () => {
   const exported = formatQuizletExport(cards, { includeTags: true });
   assert(exported.includes('Cell Wall\tRigid outer layer in plant cells #botany #biology'));
   assert(exported.includes('Ribosome\tProtein synthesis factory'));
+});
+
+test('parseQuizletWithLocations reports unparseable lines and null/scalar JSON entries without crashing', () => {
+  const delimited = '\uFEFFValidTerm\tValidDef #bio\nInvalidLineWithoutSeparator\n\tMissingFront';
+  const res1 = parseQuizletWithLocations(delimited);
+  assert.equal(res1.cards.length, 1);
+  assert.equal(res1.errors.length, 2);
+  assert.equal(res1.errors[0].code, 'UNPARSEABLE_LINE');
+  assert.equal(res1.errors[1].code, 'MISSING_FRONT');
+
+  const jsonInput = JSON.stringify([null, 123, { term: 'ATP', definition: 'Energy' }]);
+  const res2 = parseQuizletWithLocations(jsonInput);
+  assert.equal(res2.cards.length, 1);
+  assert.equal(res2.errors.length, 2);
+  assert.equal(res2.errors[0].code, 'INVALID_ROW_TYPE');
 });

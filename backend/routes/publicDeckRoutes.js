@@ -2,9 +2,7 @@ const express = require('express');
 const multer = require('multer');
 const { getPublicDeckById } = require('../controllers/flashcardDeckController');
 const { exportDeckToAnki, importDeckFromAnki } = require('../controllers/ankiController');
-const { parseQuizletText } = require('../services/quizletImportService');
-const FlashcardDeck = require('../models/FlashcardDeck');
-const Flashcard = require('../models/Flashcard');
+const deckImporterService = require('../services/deckImporterService');
 const { protect } = require('../middleware/auth');
 
 const router = express.Router();
@@ -42,60 +40,97 @@ router.post('/import/quizlet', protect, memoryUpload.single('file'), async (req,
       });
     }
 
-    const { termSeparator, cardSeparator, deckName, subjectId } = req.body || {};
-    const parsedCards = parseQuizletText(input, { termSeparator, cardSeparator });
+    const {
+      termSeparator,
+      cardSeparator,
+      deckName,
+      subjectId,
+      deckId,
+      expectedRevision,
+      idempotencyKey,
+      defaultConflictPolicy,
+      resolutions,
+      preview,
+    } = req.body || {};
 
-    if (!parsedCards || parsedCards.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'No valid flashcards could be parsed from the Quizlet input.',
-      });
-    }
-
-    const userId = req.user.id;
-    let targetDeckId = req.body?.deckId;
-
-    if (!targetDeckId) {
+    let parsedResolutions = {};
+    if (resolutions && typeof resolutions === 'object') {
+      parsedResolutions = resolutions;
+    } else if (typeof resolutions === 'string' && resolutions.trim()) {
       try {
-        const createdDeck = await FlashcardDeck.create({
-          name: deckName || 'Imported Quizlet Deck',
-          description: `Imported from Quizlet on ${new Date().toLocaleDateString()}`,
-          user: userId,
-          subject: subjectId || null,
-        });
-        targetDeckId = createdDeck.id;
-      } catch (err) {
-        console.warn('Could not auto-create FlashcardDeck:', err.message);
+        parsedResolutions = JSON.parse(resolutions);
+      } catch {
+        parsedResolutions = {};
       }
     }
 
-    let savedCards = [];
-    if (subjectId) {
-      const cardsToCreate = parsedCards.map((c) => ({
-        user: userId,
-        subject: subjectId,
-        deckId: targetDeckId || null,
-        front: c.front,
-        back: c.back,
-        hint: c.hint,
-        tags: c.tags,
-        interval: 1,
-        repetitions: 0,
-        efactor: 2.5,
-      }));
+    if (preview === true || preview === 'true' || req.query?.preview === 'true') {
+      const plan = await deckImporterService.previewDeckImport({
+        userId: req.user.id,
+        deckId: deckId || null,
+        subjectId: subjectId || null,
+        format: 'quizlet',
+        input,
+        termSeparator,
+        cardSeparator,
+        defaultConflictPolicy: defaultConflictPolicy || 'skip',
+        resolutions: parsedResolutions,
+      });
 
-      savedCards = await Flashcard.bulkCreate(cardsToCreate);
+      if (!plan.items || plan.items.length === 0) {
+        return res.status(400).json({
+          success: false,
+          code: 'NO_VALID_CARDS',
+          message: 'No valid flashcards could be parsed from the Quizlet input.',
+          errors: plan.errors || [],
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        plan,
+      });
     }
+
+    const result = await deckImporterService.commitDeckImport({
+      userId: req.user.id,
+      deckId: deckId || null,
+      subjectId: subjectId || null,
+      deckName: deckName || 'Imported Quizlet Deck',
+      expectedRevision: expectedRevision || null,
+      resolutions: parsedResolutions,
+      idempotencyKey: idempotencyKey || req.headers['x-idempotency-key'] || null,
+      format: 'quizlet',
+      input,
+      termSeparator,
+      cardSeparator,
+      defaultConflictPolicy: defaultConflictPolicy || 'skip',
+    });
 
     return res.status(200).json({
       success: true,
-      message: `Successfully parsed ${parsedCards.length} flashcards from Quizlet.`,
-      deckId: targetDeckId || null,
-      totalImported: parsedCards.length,
-      cards: parsedCards,
-      savedCount: savedCards.length,
+      message: `Successfully parsed ${result.totalParsed} flashcards from Quizlet.`,
+      planId: result.planId || null,
+      deckId: result.deckId || null,
+      deckRevision: result.deckRevision || null,
+      totalImported: result.totalParsed,
+      cards: result.cards || [],
+      savedCount: result.createdCount,
+      replacedCount: result.replacedCount || 0,
+      skippedCount: result.skippedCount || 0,
+      summary: result.summary,
+      errors: result.errors || [],
+      idempotentReplay: Boolean(result.idempotentReplay),
     });
   } catch (error) {
+    if (error instanceof deckImporterService.ImportPlanError || error?.statusCode) {
+      return res.status(error.statusCode || 400).json({
+        success: false,
+        code: error.code || 'IMPORT_PLAN_ERROR',
+        message: error.message,
+        ...(error.details ? { details: error.details } : {}),
+      });
+    }
     console.error('Error in importDeckFromQuizlet:', error);
     return res.status(500).json({
       success: false,
