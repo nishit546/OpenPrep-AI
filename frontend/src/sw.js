@@ -22,12 +22,13 @@ async function replayPendingOfflineReviews() {
     });
 
     if (response.ok) {
-      const result = await response.json();
-      const processedLogIds = queuedLogs.map(log => log.logId);
-      
+      await response.json();
+      const processedLogIds = queuedLogs
+        .map((log) => log.logId ?? log.id)
+        .filter((id) => id !== undefined && id !== null);
+
       // Flush matching local cache records securely upon confirmed server processing
       await OfflineDbService.clearLoggedBatch(processedLogIds);
-      console.log('🎉 Offline flashcard synchronization cycle completed successfully.');
     }
   } catch (err) {
     console.error('⚠️ Background flashcard sync attempt failed. Retrying on next network connection:', err);

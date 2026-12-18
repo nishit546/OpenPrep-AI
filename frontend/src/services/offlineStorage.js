@@ -1,7 +1,7 @@
 import {
-  getDb,
+  openDB as getDb,
   put,
-  get,
+  getById as get,
   getAll,
   remove,
   queueOutboxMutation,
@@ -65,4 +65,3 @@ export async function queueMutation(mutation) {
 export async function clearQueuedMutation(id) {
   return removeOutboxMutation(id);
 }
-

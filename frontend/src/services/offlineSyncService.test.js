@@ -1,72 +1,78 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 /**
- * Mock `./db` rather than `dexie` itself. The previous version of this file
- * mocked the Dexie constructor and never got past module load
- * ("... is not a constructor"), so none of its assertions ever ran.
+ * The sync service is tested against the canonical offline storage API rather
+ * than the retired Dexie `offlineReviews` table. The mock keeps an in-memory
+ * outbox with the same contract as `outbox_mutations`.
  */
-vi.mock('./db', () => {
-  const rows = new Map();
+vi.mock('./offlineStorageService', () => {
+  const queue = [];
   let nextId = 1;
 
-  const offlineReviews = {
-    add: vi.fn(async (item) => {
-      const id = nextId;
+  return {
+    enqueueCardGrading: vi.fn(async (cardId, rating, quality, requestedRetention = 0.90) => {
+      const now = new Date().toISOString();
+      const mutation = {
+        id: nextId,
+        type: 'FLASHCARD_REVIEW',
+        action: 'FLASHCARD_REVIEW',
+        entityType: 'Flashcard',
+        entityId: cardId,
+        url: `/api/flashcards/${cardId}/review`,
+        method: 'PUT',
+        payload: {
+          cardId,
+          rating,
+          quality,
+          score: quality,
+          requestedRetention,
+          clientTimestamp: now,
+        },
+        attempts: 0,
+        timestamp: Date.now(),
+        sequence: nextId,
+        clientTimestamp: now,
+      };
       nextId += 1;
-      rows.set(id, { ...item, id });
-      return id;
+      queue.push(mutation);
+      return mutation;
     }),
-    where: vi.fn(() => ({
-      equals: vi.fn((value) => ({
-        toArray: vi.fn(async () => [...rows.values()].filter((r) => r.synced === value)),
-      })),
-    })),
-    bulkDelete: vi.fn(async (ids) => {
-      ids.forEach((id) => rows.delete(id));
+    getPendingMutations: vi.fn(async () =>
+      [...queue].sort((a, b) => (a.sequence || 0) - (b.sequence || 0))
+    ),
+    removeOutboxMutation: vi.fn(async (id) => {
+      const index = queue.findIndex((mutation) => mutation.id === id);
+      if (index !== -1) queue.splice(index, 1);
     }),
-    // test helpers
-    __rows: rows,
-    __reset: () => {
-      rows.clear();
-      nextId = 1;
-    },
   };
-
-  return { db: { offlineReviews } };
 });
 
 vi.mock('./api', () => ({
   default: { post: vi.fn() },
 }));
 
-import { db } from './db';
+import * as offlineStorage from './offlineStorageService';
 import API from './api';
 import { offlineSyncService } from './offlineSyncService';
 
-/** Seed n unsynced reviews directly into the mock store. */
+/** Seed n unsynced reviews directly into the canonical mock store. */
 const seed = async (count) => {
   for (let i = 0; i < count; i += 1) {
-    await db.offlineReviews.add({
-      cardId: `card-${i}`,
-      score: 4,
-      reviewedAt: new Date(2026, 0, 1, 0, 0, i).toISOString(),
-      synced: 0,
-    });
+    await offlineStorage.enqueueCardGrading(`card-${i}`, 4, 4);
   }
+};
+
+const drainQueue = async () => {
+  const pending = await offlineStorage.getPendingMutations();
+  await Promise.all(pending.map((mutation) => offlineStorage.removeOutboxMutation(mutation.id)));
+  vi.clearAllMocks();
 };
 
 const httpError = (status) => Object.assign(new Error(`HTTP ${status}`), { response: { status } });
 
 describe('offlineSyncService', () => {
-  beforeEach(() => {
-    db.offlineReviews.__reset();
-    db.offlineReviews.add.mockClear();
-    db.offlineReviews.where.mockClear();
-    db.offlineReviews.bulkDelete.mockClear();
-
-    // mockReset, not mockClear: clearing only wipes recorded calls, so a
-    // mockImplementation set by one test (e.g. the never-resolving promise
-    // used to hold a sync open) would leak into every test after it.
+  beforeEach(async () => {
+    await drainQueue();
     API.post.mockReset();
     API.post.mockResolvedValue({ data: { success: true } });
   });
@@ -76,22 +82,43 @@ describe('offlineSyncService', () => {
   });
 
   describe('queueReview', () => {
-    it('stores the review as unsynced', async () => {
+    it('stores the review once in the canonical outbox mutation queue', async () => {
       await offlineSyncService.queueReview('card-1', 4);
-      expect(db.offlineReviews.add).toHaveBeenCalledWith(
-        expect.objectContaining({ cardId: 'card-1', score: 4, synced: 0 })
+
+      expect(offlineStorage.enqueueCardGrading).toHaveBeenCalledTimes(1);
+      expect(offlineStorage.enqueueCardGrading).toHaveBeenCalledWith('card-1', 4, 4, undefined);
+      expect(API.post).toHaveBeenCalledWith(
+        '/flashcards/batch-sync',
+        expect.objectContaining({
+          reviews: [expect.objectContaining({ cardId: 'card-1', score: 4 })],
+        })
       );
     });
 
     it('stamps reviewedAt as an ISO timestamp', async () => {
       await offlineSyncService.queueReview('card-1', 4);
-      const [[stored]] = db.offlineReviews.add.mock.calls;
-      expect(stored.reviewedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      const [[, stored]] = API.post.mock.calls;
+
+      expect(stored.reviews[0].reviewedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     });
 
     it('syncs immediately when online', async () => {
       await offlineSyncService.queueReview('card-1', 4);
+
       expect(API.post).toHaveBeenCalledWith('/flashcards/batch-sync', expect.any(Object));
+      expect(await offlineStorage.getPendingMutations()).toHaveLength(0);
+    });
+
+    it('retains the queued mutation while offline', async () => {
+      const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+
+      const result = await offlineSyncService.queueReview('card-1', 4);
+
+      expect(result).toEqual({ synced: 0, failed: 0, skipped: true, reason: 'offline' });
+      expect(API.post).not.toHaveBeenCalled();
+      expect(await offlineStorage.getPendingMutations()).toHaveLength(1);
+
+      onLineSpy.mockRestore();
     });
   });
 
@@ -124,10 +151,10 @@ describe('offlineSyncService', () => {
       });
     });
 
-    it('clears the queue on success', async () => {
+    it('clears the canonical queue on success', async () => {
       await seed(3);
       await offlineSyncService.syncOfflineReviews();
-      expect(db.offlineReviews.__rows.size).toBe(0);
+      expect(await offlineStorage.getPendingMutations()).toHaveLength(0);
     });
 
     it('keeps the queue when the server reports failure', async () => {
@@ -136,7 +163,7 @@ describe('offlineSyncService', () => {
 
       const result = await offlineSyncService.syncOfflineReviews();
 
-      expect(db.offlineReviews.__rows.size).toBe(3);
+      expect(await offlineStorage.getPendingMutations()).toHaveLength(3);
       expect(result).toMatchObject({ synced: 0, failed: 3, reason: 'server-rejected' });
     });
 
@@ -146,7 +173,7 @@ describe('offlineSyncService', () => {
 
       const result = await offlineSyncService.syncOfflineReviews();
 
-      expect(db.offlineReviews.__rows.size).toBe(3);
+      expect(await offlineStorage.getPendingMutations()).toHaveLength(3);
       expect(result).toMatchObject({ synced: 0, failed: 3, reason: 'network' });
     });
   });
@@ -163,7 +190,7 @@ describe('offlineSyncService', () => {
 
       expect(API.post).toHaveBeenCalledTimes(3); // 50 + 50 + 20
       expect(result.synced).toBe(120);
-      expect(db.offlineReviews.__rows.size).toBe(0);
+      expect(await offlineStorage.getPendingMutations()).toHaveLength(0);
     });
 
     it('keeps every request well under the 10kb body limit', async () => {
@@ -193,9 +220,9 @@ describe('offlineSyncService', () => {
 
       const result = await offlineSyncService.syncOfflineReviews();
 
-      // First batch landed and was deleted; the rest stay queued for later.
+      // First batch landed and was removed; the rest stay queued for later.
       expect(result.synced).toBe(50);
-      expect(db.offlineReviews.__rows.size).toBe(70);
+      expect(await offlineStorage.getPendingMutations()).toHaveLength(70);
     });
   });
 
@@ -290,7 +317,7 @@ describe('offlineSyncService', () => {
 
         const result = await offlineSyncService.syncOfflineReviews();
 
-        expect(db.offlineReviews.__rows.size).toBe(0);
+        expect(await offlineStorage.getPendingMutations()).toHaveLength(0);
         expect(result.reason).toBe(`dropped-${status}`);
       }
     );
@@ -303,7 +330,7 @@ describe('offlineSyncService', () => {
 
       expect(API.post).toHaveBeenCalledTimes(3);
       expect(result.synced).toBe(70);
-      expect(db.offlineReviews.__rows.size).toBe(0);
+      expect(await offlineStorage.getPendingMutations()).toHaveLength(0);
     });
 
     it('retries a 500 rather than dropping it', async () => {
@@ -312,7 +339,7 @@ describe('offlineSyncService', () => {
 
       const result = await offlineSyncService.syncOfflineReviews();
 
-      expect(db.offlineReviews.__rows.size).toBe(3);
+      expect(await offlineStorage.getPendingMutations()).toHaveLength(3);
       expect(result.reason).toBe('network');
     });
   });

@@ -1,9 +1,15 @@
-import Dexie from 'dexie';
+/**
+ * Compatibility facade for legacy Dexie-based consumers.
+ *
+ * Cached flashcards are now stored in the canonical IndexedDB engine managed
+ * by offlineStorageService, so the app no longer opens a second Dexie database.
+ */
+import { clear, saveFlashcards, getFlashcards } from './offlineStorageService';
 
-export const db = new Dexie('openprep_offline_db');
-
-db.version(1).stores({
-  offlineReviews: '++id, cardId, score, reviewedAt, synced',
-  cachedFlashcards: 'id, subjectId, topicId',
-  cachedDecks: 'id, name',
-});
+export const db = {
+  cachedFlashcards: {
+    clear: () => clear('flashcards'),
+    bulkPut: (cards) => saveFlashcards(cards),
+    toArray: () => getFlashcards(),
+  },
+};

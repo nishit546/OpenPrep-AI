@@ -42,16 +42,19 @@ describe('Offline Mode & Service Worker Caching', () => {
     window.removeEventListener(CONNECTIVITY_EVENT, handler);
   });
 
-  test('queues offline action in mutationsQueue', async () => {
-    vi.spyOn(offlineStorage, 'put').mockResolvedValue(1);
+  test('queues offline action in outbox_mutations', async () => {
+    const queueOutboxMutation = vi
+      .spyOn(offlineStorage, 'queueOutboxMutation')
+      .mockImplementation(async (action) => ({ ...action, id: 1, attempts: 0 }));
 
     const action = { type: 'flashcard_review', url: '/api/flashcards/123/review', method: 'POST', payload: { score: 5 } };
     await syncManager.queueOfflineMutation(action);
 
-    expect(offlineStorage.put).toHaveBeenCalledWith('mutationsQueue', expect.objectContaining({
+    expect(queueOutboxMutation).toHaveBeenCalledWith(expect.objectContaining({
       type: 'flashcard_review',
       url: '/api/flashcards/123/review'
     }));
+    queueOutboxMutation.mockRestore();
   });
 
   test('flushes mutations queue successfully when online', async () => {
@@ -68,7 +71,7 @@ describe('Offline Mode & Service Worker Caching', () => {
       method: 'post',
       data: {},
     });
-    expect(offlineStorage.remove).toHaveBeenCalledWith('mutationsQueue', 1);
+    expect(offlineStorage.remove).toHaveBeenCalledWith('outbox_mutations', 1);
     expect(result.flushed).toBe(1);
   });
 });
@@ -106,7 +109,7 @@ describe('offline mutation replay outcomes', () => {
 
       const result = await syncManager.flushMutationsQueue();
 
-      expect(offlineStorage.remove).toHaveBeenCalledWith('mutationsQueue', 7);
+      expect(offlineStorage.remove).toHaveBeenCalledWith('outbox_mutations', 7);
       expect(result.flushed).toBe(1);
     }
   );
@@ -118,7 +121,7 @@ describe('offline mutation replay outcomes', () => {
     await syncManager.flushMutationsQueue();
 
     expect(offlineStorage.put).toHaveBeenCalledWith(
-      'mutationsQueue',
+      'outbox_mutations',
       expect.objectContaining({ id: 7, attempts: 2 })
     );
   });
@@ -131,7 +134,7 @@ describe('offline mutation replay outcomes', () => {
 
     // A mutation the server will never accept must not sit at the head of the
     // queue forever, blocking everything the user does afterwards.
-    expect(offlineStorage.remove).toHaveBeenCalledWith('mutationsQueue', 7);
+    expect(offlineStorage.remove).toHaveBeenCalledWith('outbox_mutations', 7);
     expect(result.discarded).toBe(1);
     expect(result.flushed).toBe(0);
   });
@@ -148,8 +151,8 @@ describe('offline mutation replay outcomes', () => {
 
     const result = await syncManager.flushMutationsQueue();
 
-    expect(offlineStorage.remove).toHaveBeenCalledWith('mutationsQueue', 1);
-    expect(offlineStorage.remove).not.toHaveBeenCalledWith('mutationsQueue', 2);
+    expect(offlineStorage.remove).toHaveBeenCalledWith('outbox_mutations', 1);
+    expect(offlineStorage.remove).not.toHaveBeenCalledWith('outbox_mutations', 2);
     expect(result.status).toBe('deferred');
   });
 
@@ -161,16 +164,5 @@ describe('offline mutation replay outcomes', () => {
 
     expect(getAll).not.toHaveBeenCalled();
     expect(result).toEqual({ flushed: 0, retained: 0, discarded: 0, status: 'offline' });
-  });
-
-  test('stamps a queued mutation with a zero attempt count', async () => {
-    vi.spyOn(offlineStorage, 'put').mockResolvedValue(1);
-
-    await syncManager.queueOfflineMutation({ url: '/api/review', method: 'POST', payload: {} });
-
-    expect(offlineStorage.put).toHaveBeenCalledWith(
-      'mutationsQueue',
-      expect.objectContaining({ attempts: 0 })
-    );
   });
 });

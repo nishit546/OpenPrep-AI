@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { getAll } from '../../services/offlineStorageService';
+import { getPendingMutations } from '../../services/offlineStorageService';
 import { flushMutationsQueue } from '../../services/syncManager';
 
 export default function OfflineStatusBanner() {
@@ -10,7 +10,7 @@ export default function OfflineStatusBanner() {
   // Sync count refresher
   async function refreshPendingCount() {
     try {
-      const queued = await getAll('mutationsQueue');
+      const queued = await getPendingMutations();
       setPendingCount(queued.length);
     } catch (e) {
       console.warn('Failed to read IndexedDB sync queue size:', e);
@@ -30,7 +30,9 @@ export default function OfflineStatusBanner() {
     window.addEventListener('offline', handleStatusChange);
     window.addEventListener('offline-sync-update', refreshPendingCount);
 
-    refreshPendingCount();
+    // Defer the initial async queue read so state is not updated synchronously
+    // from the effect body.
+    Promise.resolve().then(refreshPendingCount);
 
     return () => {
       window.removeEventListener('online', handleStatusChange);

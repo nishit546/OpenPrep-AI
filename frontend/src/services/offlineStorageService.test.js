@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 
 // Clean in-memory IndexedDB mock for unit testing
 function createMockIndexedDB() {
@@ -6,7 +6,7 @@ function createMockIndexedDB() {
   const storeSchemas = new Set();
 
   return {
-    open: (name, version) => {
+    open: () => {
       const req = {
         onsuccess: null,
         onerror: null,
@@ -23,7 +23,7 @@ function createMockIndexedDB() {
             storeSchemas.add(storeName);
             if (!stores.has(storeName)) stores.set(storeName, new Map());
           },
-          transaction: (storeNames, mode) => {
+          transaction: (storeNames) => {
             const storeName = Array.isArray(storeNames) ? storeNames[0] : storeNames;
             if (!stores.has(storeName)) stores.set(storeName, new Map());
             const map = stores.get(storeName);
@@ -105,6 +105,7 @@ import {
   removeOutboxMutation,
   clearOutbox,
 } from './offlineStorageService';
+import * as legacyStorage from './offlineStorage';
 
 describe('offlineStorageService', () => {
   beforeEach(async () => {
@@ -120,6 +121,7 @@ describe('offlineStorageService', () => {
     expect(db.objectStoreNames.contains('notes')).toBe(true);
     expect(db.objectStoreNames.contains('quizResults')).toBe(true);
     expect(db.objectStoreNames.contains('outbox_mutations')).toBe(true);
+    expect(db.objectStoreNames.contains('mutationsQueue')).toBe(false);
   });
 
   it('puts, gets, and removes entities in stores', async () => {
@@ -155,6 +157,7 @@ describe('offlineStorageService', () => {
     expect(pending).toHaveLength(2);
     expect(pending[0].payload.cardId).toBe('card-1');
     expect(pending[1].payload.cardId).toBe('card-2');
+    expect(pending[0].attempts).toBe(0);
 
     await removeOutboxMutation(mut1.id);
     const remaining = await getPendingMutations();
@@ -168,5 +171,28 @@ describe('offlineStorageService', () => {
 
     await clearOutbox();
     expect(await getPendingMutations()).toHaveLength(0);
+  });
+
+  it('keeps the legacy offlineStorage bridge wired to canonical stores', async () => {
+    expect(typeof legacyStorage.getDb).toBe('function');
+    expect(typeof legacyStorage.get).toBe('function');
+
+    await legacyStorage.saveLocalData('flashcards', {
+      id: 'legacy-card',
+      front: 'Legacy front',
+      back: 'Legacy back',
+    });
+    expect(await legacyStorage.getLocalData('flashcards', 'legacy-card')).toMatchObject({
+      id: 'legacy-card',
+    });
+
+    const queued = await legacyStorage.queueMutation({
+      type: 'NOTE_UPDATE',
+      payload: { noteId: 'note-1' },
+    });
+    expect((await getPendingMutations()).map((mutation) => mutation.id)).toContain(queued.id);
+
+    await legacyStorage.clearQueuedMutation(queued.id);
+    expect((await getPendingMutations()).map((mutation) => mutation.id)).not.toContain(queued.id);
   });
 });
