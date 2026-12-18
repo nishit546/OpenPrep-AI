@@ -1,5 +1,7 @@
 const Flashcard = require('../models/Flashcard');
 const Note = require('../models/Note');
+const { sequelize } = require('../config/db');
+const { FSRSScheduler, RATING } = require('../services/fsrsScheduler');
 const { calculateSM2 } = require('../utils/sm2');
 
 /**
@@ -12,6 +14,45 @@ function isClientNewer(clientTimestamp, serverTimestamp) {
   const clientTime = new Date(clientTimestamp).getTime();
   const serverTime = new Date(serverTimestamp).getTime();
   return clientTime >= serverTime;
+}
+
+/**
+ * Maps a legacy SM-2 quality score (0-5) to an FSRS rating (1-4).
+ * Mirrors the mapping used by the flashcard review controller.
+ */
+function mapQualityToRating(score) {
+  const quality = Number(score);
+  if (!Number.isFinite(quality)) return RATING.GOOD;
+  if (quality <= 1) return RATING.AGAIN;
+  if (quality <= 2) return RATING.HARD;
+  if (quality <= 4) return RATING.GOOD;
+  return RATING.EASY;
+}
+
+/**
+ * Resolves the FSRS rating, preferring an explicit client rating when valid.
+ */
+function resolveFsrsRating(payload, score) {
+  if (payload.rating !== undefined && payload.rating !== null && payload.rating !== '') {
+    const explicitRating = Number(payload.rating);
+    if (Number.isFinite(explicitRating)) {
+      return Math.max(RATING.AGAIN, Math.min(RATING.EASY, Math.round(explicitRating)));
+    }
+  }
+  return mapQualityToRating(score);
+}
+
+/**
+ * Whole days elapsed between the server's previous review and the client's
+ * offline review timestamp.
+ */
+function calculateElapsedDays(card, clientTimestamp) {
+  const previousReview = card.lastReviewedAt ? new Date(card.lastReviewedAt).getTime() : NaN;
+  const currentReview = new Date(clientTimestamp).getTime();
+  if (!Number.isFinite(previousReview) || !Number.isFinite(currentReview) || currentReview <= previousReview) {
+    return 0;
+  }
+  return Math.floor((currentReview - previousReview) / (24 * 60 * 60 * 1000));
 }
 
 /**
@@ -35,13 +76,16 @@ exports.processBatchSync = async (req, res) => {
     let failed = 0;
     let conflictsResolved = 0;
 
-    for (const item of mutations) {
-      const actionId = item.id || item.actionId || item.mutationId;
-      const type = (item.type || item.action || 'FLASHCARD_REVIEW').toUpperCase();
-      const clientTimestamp = item.clientTimestamp || item.timestamp || item.reviewedAt || new Date().toISOString();
-      const payload = item.payload || item;
+    // One managed transaction for the whole batch: either every mutation is
+    // committed together, or a failure rolls the whole batch back so a retry
+    // cannot re-apply already-committed reviews.
+    await sequelize.transaction(async (transaction) => {
+      for (const item of mutations) {
+        const actionId = item.id || item.actionId || item.mutationId;
+        const type = (item.type || item.action || 'FLASHCARD_REVIEW').toUpperCase();
+        const clientTimestamp = item.clientTimestamp || item.timestamp || item.reviewedAt || new Date().toISOString();
+        const payload = item.payload || item;
 
-      try {
         if (type === 'FLASHCARD_REVIEW' || type === 'REVIEW') {
           const cardId = payload.cardId || payload.flashcardId || payload.id;
           const score = payload.score ?? payload.quality ?? payload.rating;
@@ -58,6 +102,7 @@ exports.processBatchSync = async (req, res) => {
 
           const card = await Flashcard.findOne({
             where: userId ? { id: cardId, user: userId } : { id: cardId },
+            transaction,
           });
 
           if (!card) {
@@ -98,23 +143,37 @@ exports.processBatchSync = async (req, res) => {
             quality: score,
           });
 
-          const fsrsScheduler = require('../services/fsrsScheduler');
-          const fsrsRating = payload.rating ? Number(payload.rating) : fsrsScheduler.mapQualityToRating(score);
-          const targetRetention = payload.requestedRetention || 0.90;
-          const fsrsState = fsrsScheduler.calculateFSRS(card, fsrsRating, targetRetention);
+          const fsrsRating = resolveFsrsRating(payload, score);
+          const targetRetention = Number(payload.requestedRetention || payload.targetRetention || 0.90);
+          const elapsedDays = calculateElapsedDays(card, clientTimestamp);
+          const scheduler = new FSRSScheduler([], targetRetention);
+          const fsrsState = scheduler.step(
+            {
+              stability: card.stability,
+              difficulty: card.fsrsDifficulty,
+              state: card.state,
+              reps: card.reps ?? card.repetitions ?? 0,
+              lapses: card.lapses ?? 0,
+              elapsedDays,
+            },
+            fsrsRating,
+            elapsedDays,
+            targetRetention
+          );
 
           card.interval = interval;
           card.repetitions = repetitions;
           card.efactor = efactor;
           card.stability = fsrsState.stability;
           card.fsrsDifficulty = fsrsState.difficulty;
-          card.elapsedDays = fsrsState.elapsedDays;
+          card.elapsedDays = elapsedDays;
           card.scheduledDays = fsrsState.scheduledDays;
           card.reps = fsrsState.reps;
           card.lapses = fsrsState.lapses;
           card.state = fsrsState.state;
+          card.retrievability = fsrsState.retrievability;
           card.lastReviewedAt = new Date(clientTimestamp);
-          await card.save();
+          await card.save({ transaction });
 
           results.push({
             actionId,
@@ -135,6 +194,7 @@ exports.processBatchSync = async (req, res) => {
           const noteId = payload.noteId || payload.id;
           const note = await Note.findOne({
             where: userId ? { id: noteId, user: userId } : { id: noteId },
+            transaction,
           });
 
           if (!note) {
@@ -162,7 +222,7 @@ exports.processBatchSync = async (req, res) => {
           if (payload.title !== undefined) note.title = payload.title;
           if (payload.content !== undefined) note.content = payload.content;
           if (payload.tags !== undefined) note.tags = payload.tags;
-          await note.save();
+          await note.save({ transaction });
 
           results.push({
             actionId,
@@ -180,15 +240,8 @@ exports.processBatchSync = async (req, res) => {
           });
           processed++;
         }
-      } catch (err) {
-        results.push({
-          actionId,
-          status: 'error',
-          error: err.message,
-        });
-        failed++;
       }
-    }
+    });
 
     return res.status(200).json({
       success: true,

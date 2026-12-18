@@ -2,12 +2,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { processBatchSync } = require('../../controllers/syncController');
 const Flashcard = require('../../models/Flashcard');
 const Note = require('../../models/Note');
+const { sequelize } = require('../../config/db');
 
 describe('syncController - Batch Offline Sync & LWW Conflict Resolution', () => {
   let req, res;
+  const transaction = { id: 'batch-transaction' };
 
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(sequelize, 'transaction').mockImplementation(async (callback) => callback(transaction));
     req = {
       user: { id: 'user-456' },
       body: {},
@@ -72,7 +75,47 @@ describe('syncController - Batch Offline Sync & LWW Conflict Resolution', () => 
         }),
       })
     );
-    expect(mockCard.save).toHaveBeenCalled();
+    expect(mockCard.save).toHaveBeenCalledWith({ transaction });
+    expect(sequelize.transaction).toHaveBeenCalledTimes(1);
+    expect(Flashcard.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ transaction })
+    );
+    expect(mockCard.stability).toBeDefined();
+    expect(mockCard.fsrsDifficulty).toBeDefined();
+  });
+
+  it('rolls back the batch and returns 500 when a mutation write fails', async () => {
+    const mockCard = {
+      id: 'card-1',
+      user: 'user-456',
+      interval: 1,
+      repetitions: 1,
+      efactor: 2.5,
+      lastReviewedAt: new Date('2026-08-01T12:00:00Z'),
+      save: vi.fn().mockRejectedValue(new Error('database write failed')),
+    };
+
+    vi.spyOn(Flashcard, 'findOne').mockResolvedValue(mockCard);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    req.body = {
+      mutations: [
+        {
+          id: 'mut-1',
+          type: 'FLASHCARD_REVIEW',
+          clientTimestamp: '2026-08-02T10:00:00Z',
+          payload: { cardId: 'card-1', score: 4 },
+        },
+      ],
+    };
+
+    await processBatchSync(req, res);
+
+    expect(sequelize.transaction).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ success: false })
+    );
   });
 
   it('resolves conflict in favor of server when server record has newer review timestamp', async () => {
@@ -157,6 +200,6 @@ describe('syncController - Batch Offline Sync & LWW Conflict Resolution', () => 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(mockNote.title).toBe('Updated Offline Title');
     expect(mockNote.content).toBe('Updated Content while offline');
-    expect(mockNote.save).toHaveBeenCalled();
+    expect(mockNote.save).toHaveBeenCalledWith({ transaction });
   });
 });
