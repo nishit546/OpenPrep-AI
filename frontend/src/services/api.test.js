@@ -107,7 +107,7 @@ describe('API Service Response Interceptor', () => {
     apiSpy.mockRestore();
   });
 
-  test('should resolve gracefully and show error toast for background tasks on failed refresh', async () => {
+  test('should resolve gracefully and emit error toast event for background tasks on failed refresh', async () => {
     localStorage.setItem('refreshToken', 'valid-refresh-token');
 
     const originalRequest = {
@@ -123,6 +123,8 @@ describe('API Service Response Interceptor', () => {
 
     // Force axios.post for refresh token to fail
     const axiosPostSpy = vi.spyOn(axios, 'post').mockRejectedValueOnce(new Error('Refresh failed'));
+    const toastListener = vi.fn();
+    window.addEventListener('api-toast-message', toastListener);
 
     const responseErrorInterceptor = API.interceptors.response.handlers[0].rejected;
 
@@ -133,17 +135,22 @@ describe('API Service Response Interceptor', () => {
     expect(res.data).toBeDefined();
     expect(res.data.success).toBe(false);
 
-    // Verify toast is injected into the DOM
-    const toastContainer = document.getElementById('security-toast-container');
-    expect(toastContainer).toBeInTheDocument();
+    // The UI is notified through a decoupled custom event, not imperative DOM edits
+    expect(toastListener).toHaveBeenCalledTimes(1);
+    expect(toastListener.mock.calls[0][0].detail).toEqual({
+      message: 'Session expired. Auto-save disabled.',
+    });
+    expect(document.getElementById('security-toast-container')).not.toBeInTheDocument();
 
+    window.removeEventListener('api-toast-message', toastListener);
     axiosPostSpy.mockRestore();
   });
 
-  test('should safely escape HTML in background error toast (XSS defense)', async () => {
+  test('should safely pass HTML payloads through the background toast event without DOM injection', async () => {
     localStorage.setItem('refreshToken', 'valid-refresh-token');
-    const existing = document.getElementById('security-toast-container');
-    if (existing) existing.remove();
+    const payload = '<img src=x onerror=alert(1)>';
+    const toastListener = vi.fn();
+    window.addEventListener('api-toast-message', toastListener);
 
     const originalRequest = {
       url: '/notes',
@@ -154,20 +161,19 @@ describe('API Service Response Interceptor', () => {
 
     const error500 = {
       config: originalRequest,
-      response: { status: 500, data: { error: '<img src=x onerror=alert(1)>' } },
+      response: { status: 500, data: { error: payload } },
     };
 
     const responseErrorInterceptor = API.interceptors.response.handlers[0].rejected;
 
     await responseErrorInterceptor(error500);
 
-    const toastContainer = document.getElementById('security-toast-container');
-    expect(toastContainer).toBeInTheDocument();
-    
-    const span = toastContainer.querySelector('span');
-    expect(span).toBeInTheDocument();
-    expect(span.textContent).toBe('<img src=x onerror=alert(1)>');
-    expect(span.innerHTML).not.toContain('<img');
+    expect(toastListener).toHaveBeenCalledTimes(1);
+    expect(toastListener.mock.calls[0][0].detail).toEqual({ message: payload });
+    expect(document.getElementById('security-toast-container')).not.toBeInTheDocument();
+    expect(document.querySelector('img[src="x"]')).not.toBeInTheDocument();
+
+    window.removeEventListener('api-toast-message', toastListener);
   });
 });
 

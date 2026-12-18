@@ -45,6 +45,36 @@ const API = axios.create({
  */
 export const CONNECTIVITY_EVENT = 'api-connectivity-change';
 
+/**
+ * Emitted on window when a background request fails and the UI should display
+ * a non-blocking toast. Decouples the Axios layer from any DOM/React rendering.
+ */
+export const API_TOAST_EVENT = 'api-toast-message';
+
+const getStorage = () => {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+};
+
+const getStoredValue = (key) => {
+  try {
+    return getStorage()?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+};
+
+const setStoredValue = (key, value) => {
+  try {
+    getStorage()?.setItem(key, value);
+  } catch {
+    // Ignore storage/quota errors in restricted environments.
+  }
+};
+
 let lastKnownOnline = isOnline();
 
 const emitConnectivity = (online) => {
@@ -87,7 +117,7 @@ const fetchCsrfToken = async () => {
 export const getCsrfToken = () => csrfToken;
 // Attach access token and CSRF token to every request
 API.interceptors.request.use(async (config) => {
-  const token = localStorage.getItem('token');
+  const token = getStoredValue('token');
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -110,7 +140,7 @@ API.interceptors.request.use(async (config) => {
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (tz) config.headers['X-Timezone'] = tz;
-  } catch (_e) {
+  } catch {
     /* ignore */
   }
 
@@ -118,7 +148,7 @@ API.interceptors.request.use(async (config) => {
   try {
     const { getW3CTraceParent } = await import('../config/telemetry.js');
     config.headers['traceparent'] = getW3CTraceParent();
-  } catch (_e) {
+  } catch {
     /* ignore */
   }
 
@@ -143,39 +173,26 @@ const processQueue = (error, token = null) => {
 };
 
 // Response interceptor: on 401, attempt silent token refresh before failing
-// Helper to render premium non-blocking toast warnings for background failures
-const showBackgroundErrorToast = (message) => {
-  let container = document.getElementById('security-toast-container');
-  if (!container) {
-    container = document.createElement('div');
-    container.id = 'security-toast-container';
-    container.className = 'fixed bottom-4 right-4 z-[9999] flex flex-col gap-2 pointer-events-none';
-    document.body.appendChild(container);
+/**
+ * Emits a decoupled toast event for background failures. UI toast providers
+ * can subscribe to `api-toast-message` on window without the API client
+ * touching the DOM or managing render lifecycles.
+ */
+const emitBackgroundErrorToast = (message) => {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+
+  const detail = { message: message == null ? '' : String(message) };
+
+  if (typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(API_TOAST_EVENT, { detail }));
+    return;
   }
 
-  const toast = document.createElement('div');
-  toast.className = 'bg-neutral-900/95 text-yellow-500 border border-yellow-700/50 px-4 py-3 rounded shadow-2xl text-xs font-semibold font-inter transition-all duration-300 opacity-0 transform translate-y-2 pointer-events-auto flex items-center gap-2';
-  toast.innerHTML = `
-    <svg class="w-4 h-4 text-yellow-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
-    </svg>
-  `;
-  const span = document.createElement('span');
-  span.textContent = message || '';
-  toast.appendChild(span);
-
-  container.appendChild(toast);
-
-  setTimeout(() => {
-    toast.classList.remove('opacity-0', 'translate-y-2');
-  }, 10);
-
-  setTimeout(() => {
-    toast.classList.add('opacity-0', 'translate-y-2');
-    setTimeout(() => {
-      toast.remove();
-    }, 300);
-  }, 4000);
+  if (typeof Event === 'function') {
+    const event = new Event(API_TOAST_EVENT);
+    Object.defineProperty(event, 'detail', { value: detail });
+    window.dispatchEvent(event);
+  }
 };
 
 // ── Offline Response Cache Helpers ──
@@ -183,24 +200,22 @@ const API_OFFLINE_CACHE_KEY = 'openprep_api_get_cache';
 
 const saveResponseToOfflineCache = (url, data) => {
   try {
-    if (typeof localStorage === 'undefined' || !localStorage) return;
-    const existingStr = localStorage.getItem(API_OFFLINE_CACHE_KEY);
+    const existingStr = getStoredValue(API_OFFLINE_CACHE_KEY);
     const cache = existingStr ? JSON.parse(existingStr) : {};
     cache[url] = { data, cachedAt: Date.now() };
-    localStorage.setItem(API_OFFLINE_CACHE_KEY, JSON.stringify(cache));
-  } catch (_e) {
+    setStoredValue(API_OFFLINE_CACHE_KEY, JSON.stringify(cache));
+  } catch {
     // ignore quota/storage errors
   }
 };
 
 const getResponseFromOfflineCache = (url) => {
   try {
-    if (typeof localStorage === 'undefined' || !localStorage) return null;
-    const existingStr = localStorage.getItem(API_OFFLINE_CACHE_KEY);
+    const existingStr = getStoredValue(API_OFFLINE_CACHE_KEY);
     if (!existingStr) return null;
     const cache = JSON.parse(existingStr);
     return cache[url]?.data || null;
-  } catch (_e) {
+  } catch {
     return null;
   }
 };
@@ -227,14 +242,16 @@ API.interceptors.response.use(
       const errorMsg = data?.error || 'AI daily usage quota exceeded.';
 
       const resetTime = Date.now() + retryInSeconds * 1000;
-      localStorage.setItem('ai_quota_reset_time', String(resetTime));
-      localStorage.setItem('ai_quota_error_msg', errorMsg);
+      setStoredValue('ai_quota_reset_time', String(resetTime));
+      setStoredValue('ai_quota_error_msg', errorMsg);
 
-      window.dispatchEvent(
-        new CustomEvent('quota-exceeded', {
-          detail: { retryInSeconds, message: errorMsg },
-        })
-      );
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(
+          new CustomEvent('quota-exceeded', {
+            detail: { retryInSeconds, message: errorMsg },
+          })
+        );
+      }
     }
 
     // ── Offline GET Cache Fallback ──
@@ -289,16 +306,16 @@ API.interceptors.response.use(
     const isAuthEndpoint = originalRequest?.url?.includes('/auth/');
     if (error.response?.status !== 401 || originalRequest?._retry || isAuthEndpoint) {
       if (originalRequest?.isBackground) {
-        showBackgroundErrorToast(error.response?.data?.error || 'Background auto-save failed');
+        emitBackgroundErrorToast(error.response?.data?.error || 'Background auto-save failed');
         return Promise.resolve({ data: { success: false, error: 'Background save failed' } });
       }
       return Promise.reject(error);
     }
 
-    const refreshToken = localStorage.getItem('refreshToken');
+    const refreshToken = getStoredValue('refreshToken');
     if (!refreshToken) {
       if (originalRequest?.isBackground) {
-        showBackgroundErrorToast('Session expired. Background auto-save failed.');
+        emitBackgroundErrorToast('Session expired. Background auto-save failed.');
         return Promise.resolve({ data: { success: false, error: 'No refresh token' } });
       }
       return Promise.reject(error);
@@ -315,7 +332,7 @@ API.interceptors.response.use(
         })
         .catch((err) => {
           if (originalRequest?.isBackground) {
-            showBackgroundErrorToast('Background auto-save failed.');
+            emitBackgroundErrorToast('Background auto-save failed.');
             return Promise.resolve({ data: { success: false, error: 'Token refresh failed' } });
           }
           return Promise.reject(err);
@@ -336,8 +353,8 @@ API.interceptors.response.use(
 
       const { token: newToken, refreshToken: newRefreshToken } = response.data;
 
-      localStorage.setItem('token', newToken);
-      localStorage.setItem('refreshToken', newRefreshToken);
+      setStoredValue('token', newToken);
+      setStoredValue('refreshToken', newRefreshToken);
 
       const { store } = await import('../store/index.js');
       store.dispatch({ type: 'auth/refreshToken/fulfilled', payload: response.data });
@@ -353,7 +370,7 @@ API.interceptors.response.use(
       const { logout } = await import('../store/slices/authSlice.js');
       store.dispatch(logout());
       if (originalRequest?.isBackground) {
-        showBackgroundErrorToast('Session expired. Auto-save disabled.');
+        emitBackgroundErrorToast('Session expired. Auto-save disabled.');
         return Promise.resolve({ data: { success: false, error: 'Session expired' } });
       }
       return Promise.reject(refreshError);
