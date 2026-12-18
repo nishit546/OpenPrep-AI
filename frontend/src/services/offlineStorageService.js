@@ -53,11 +53,6 @@ function openDB() {
       if (!db.objectStoreNames.contains('outbox_mutations')) {
         db.createObjectStore('outbox_mutations', { keyPath: 'id', autoIncrement: true });
       }
-
-      // Legacy queue alias for backward compatibility
-      if (!db.objectStoreNames.contains('mutationsQueue')) {
-        db.createObjectStore('mutationsQueue', { keyPath: 'id', autoIncrement: true });
-      }
     };
 
     request.onsuccess = (event) => resolve(event.target.result);
@@ -247,14 +242,7 @@ async function queueOutboxMutation(action) {
   };
 
   const id = await put('outbox_mutations', mutation);
-  const queued = { ...mutation, id };
-
-  // Mirror to mutationsQueue for backward compatibility
-  try {
-    await put('mutationsQueue', queued);
-  } catch (_) {}
-
-  return queued;
+  return { ...mutation, id };
 }
 
 /**
@@ -301,9 +289,6 @@ async function getPendingMutations() {
  */
 async function removeOutboxMutation(id) {
   await remove('outbox_mutations', id);
-  try {
-    await remove('mutationsQueue', id);
-  } catch (_) {}
 }
 
 /**
@@ -312,9 +297,6 @@ async function removeOutboxMutation(id) {
  */
 async function clearOutbox() {
   await clear('outbox_mutations');
-  try {
-    await clear('mutationsQueue');
-  } catch (_) {}
 }
 
 export {

@@ -1,85 +1,88 @@
 /**
- * Native IndexedDB Wrapper managing local flashcard logs and transaction states.
+ * Compatibility shim for legacy consumers of OfflineDbService.
+ *
+ * All storage now goes through the canonical offlineStorageService engine and
+ * its `outbox_mutations` queue. This avoids opening the same IndexedDB database
+ * at an older version or creating a second review queue.
  */
+import {
+  openDB,
+  queueOutboxMutation,
+  getPendingMutations,
+  removeOutboxMutation,
+} from './offlineStorageService';
+
+const isReviewMutation = (mutation) =>
+  mutation &&
+  (mutation.type === 'FLASHCARD_REVIEW' ||
+    mutation.type === 'REVIEW' ||
+    mutation.action === 'FLASHCARD_REVIEW');
+
 class OfflineDbService {
   static DB_NAME = 'OpenPrepOfflineDB';
-  static DB_VERSION = 1;
+  static DB_VERSION = 3;
 
   static openDatabase() {
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(this.DB_NAME, this.DB_VERSION);
-
-      request.onupgradeneeded = (event) => {
-        const db = event.target.result;
-        // 1. Storage Store for local cards caching
-        if (!db.objectStoreNames.contains('flashcards')) {
-          db.createObjectStore('flashcards', { keyPath: 'id' });
-        }
-        // 2. Storage Store for the local mutation queue with timestamps
-        if (!db.objectStoreNames.contains('reviewLogQueue')) {
-          db.createObjectStore('reviewLogQueue', { keyPath: 'logId', autoIncrement: true });
-        }
-      };
-
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
+    return openDB();
   }
 
   /**
-   * Pushes an offline review session log event directly into the local mutations queue.
+   * Pushes an offline review session log event into the canonical outbox queue.
    */
-  static async queueOfflineReview(cardId, rating, sm2Data) {
-    const db = await this.openDatabase();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction('reviewLogQueue', 'readwrite');
-      const store = tx.objectStore('reviewLogQueue');
-
-      const logEntry = {
+  static async queueOfflineReview(cardId, rating, sm2Data = {}) {
+    const now = new Date().toISOString();
+    return queueOutboxMutation({
+      type: 'FLASHCARD_REVIEW',
+      action: 'FLASHCARD_REVIEW',
+      entityType: 'Flashcard',
+      entityId: cardId,
+      url: `/api/flashcards/${cardId}/review`,
+      method: 'PUT',
+      payload: {
         cardId,
         rating,
+        quality: sm2Data.quality ?? rating,
+        score: sm2Data.quality ?? sm2Data.score ?? rating,
         interval: sm2Data.interval,
-        repetition: sm2Data.repetition,
+        repetition: sm2Data.repetition ?? sm2Data.repetitions,
         efactor: sm2Data.efactor,
-        clientTimestamp: new Date().toISOString()
-      };
-
-      const request = store.add(logEntry);
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
+        clientTimestamp: now,
+      },
+      clientTimestamp: now,
     });
   }
 
   /**
-   * Fetches all accumulated, unsynced review logs pending backend replay.
+   * Fetches pending review mutations in the legacy review-log shape expected
+   * by the service worker and status badge.
    */
   static async getQueuedReviews() {
-    const db = await this.openDatabase();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction('reviewLogQueue', 'readonly');
-      const store = tx.objectStore('reviewLogQueue');
-      const request = store.getAll();
-
-      request.onsuccess = () => resolve(request.result || []);
-      request.onerror = () => reject(request.error);
+    const pending = await getPendingMutations();
+    return pending.filter(isReviewMutation).map((mutation) => {
+      const payload = mutation.payload || {};
+      return {
+        ...mutation,
+        logId: mutation.id,
+        cardId: payload.cardId || payload.flashcardId || mutation.entityId,
+        rating: payload.rating,
+        score: payload.score ?? payload.quality ?? payload.rating,
+        quality: payload.quality ?? payload.score ?? payload.rating,
+        interval: payload.interval,
+        repetition: payload.repetition ?? payload.repetitions,
+        efactor: payload.efactor,
+        reviewedAt: payload.clientTimestamp || mutation.clientTimestamp,
+      };
     });
   }
 
   /**
-   * Clears successfully replayed log records from the local transaction store.
+   * Clears successfully replayed entries from the canonical outbox queue.
    */
-  static async clearLoggedBatch(logIds) {
-    const db = await this.openDatabase();
-    const tx = db.transaction('reviewLogQueue', 'readwrite');
-    const store = tx.objectStore('reviewLogQueue');
-
-    for (const id of logIds) {
-      store.delete(id);
-    }
-    return new Promise((resolve, reject) => {
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+  static async clearLoggedBatch(logIds = []) {
+    const ids = (Array.isArray(logIds) ? logIds : [logIds]).filter(
+      (id) => id !== undefined && id !== null
+    );
+    await Promise.all(ids.map((id) => removeOutboxMutation(id)));
   }
 }
 

@@ -55,8 +55,6 @@ export async function syncBatchMutations() {
     return { flushed: 0, retained: 0, discarded: 0, status: 'empty' };
   }
 
-  console.log(`[SyncManager] Submitting batch of ${pending.length} offline mutations...`);
-
   try {
     const response = await API.post('/sync/batch', {
       mutations: pending,
@@ -146,7 +144,7 @@ export async function flushMutationsQueue() {
     return { flushed: 0, retained: 0, discarded: 0, status: 'offline' };
   }
 
-  const queuedMutations = await getAll('mutationsQueue');
+  const queuedMutations = await getAll('outbox_mutations');
   if (queuedMutations.length === 0) {
     return { flushed: 0, retained: 0, discarded: 0, status: 'empty' };
   }
@@ -166,21 +164,19 @@ export async function flushMutationsQueue() {
     }
 
     if (outcome === 'drop') {
-      await remove('mutationsQueue', mutation.id);
-      await remove('outbox_mutations', mutation.id).catch(() => {});
+      await remove('outbox_mutations', mutation.id);
       flushed += 1;
       continue;
     }
 
     const attempts = (mutation.attempts || 0) + 1;
     if (attempts >= MAX_ATTEMPTS) {
-      await remove('mutationsQueue', mutation.id);
-      await remove('outbox_mutations', mutation.id).catch(() => {});
+      await remove('outbox_mutations', mutation.id);
       discarded += 1;
       continue;
     }
 
-    await put('mutationsQueue', { ...mutation, attempts });
+    await put('outbox_mutations', { ...mutation, attempts });
     retained += 1;
   }
 
