@@ -59,7 +59,7 @@ function recordAiUsageLog(req, res, durationMs) {
   try {
     const db = require('../models');
     if (!db) return;
-    const Model = db.AIUsageLog || db.AiUsageLog;
+    const Model = db.AIUsageLog;
     if (!Model) return;
 
     const user = req.user || {};
