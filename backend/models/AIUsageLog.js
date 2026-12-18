@@ -4,17 +4,18 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.UUID,
       defaultValue: DataTypes.UUIDV4,
       primaryKey: true,
+      validate: {
+        isUUID: 4,
+      },
     },
     userId: {
       type: DataTypes.STRING,
       allowNull: false,
-      index: true,
     },
     feature: {
       type: DataTypes.STRING,
       allowNull: false,
       comment: 'Feature that used AI (e.g., quiz-generation, study-planning)',
-      index: true,
     },
     provider: {
       type: DataTypes.STRING,
