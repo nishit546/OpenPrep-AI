@@ -4,14 +4,46 @@ const STATIC_CACHE_NAME = 'openprep-static-v2';
 const METADATA_CACHE_NAME = 'openprep-metadata-v2';
 const API_CACHE_NAME = 'openprep-api-v2';
 
+const OFFLINE_HEADERS = {
+  'Cache-Control': 'no-store',
+  'X-OpenPrep-Offline': 'true',
+};
+const OFFLINE_NAVIGATION_MESSAGE =
+  'This page is not available offline yet. Reconnect and try again.';
+const OFFLINE_ASSET_MESSAGE = 'This resource is not available offline yet.';
+
+function offlineJsonResponse(error = 'Network connection unavailable. Operating in offline mode.') {
+  return new Response(JSON.stringify({ success: false, offline: true, error }), {
+    status: 503,
+    statusText: 'Service Unavailable',
+    headers: { ...OFFLINE_HEADERS, 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+function offlineTextResponse(message, acceptsHtml = false) {
+  if (acceptsHtml) {
+    return new Response(
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Offline - OpenPrep AI</title></head><body><main><h1>You are offline</h1><p>${message}</p></main></body></html>`,
+      {
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: { ...OFFLINE_HEADERS, 'Content-Type': 'text/html; charset=utf-8' },
+      }
+    );
+  }
+  return new Response(message, {
+    status: 503,
+    statusText: 'Service Unavailable',
+    headers: { ...OFFLINE_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' },
+  });
+}
+
+function isResponse(value) {
+  return typeof Response !== 'undefined' && value instanceof Response;
+}
+
 // Core static assets to precache immediately on install
-const PRECACHE_ASSETS = [
-  '/',
-  '/index.html',
-  '/favicon.svg',
-  '/icons.svg',
-  '/manifest.webmanifest',
-];
+const PRECACHE_ASSETS = ['/', '/index.html', '/favicon.svg', '/icons.svg', '/manifest.webmanifest'];
 
 // Import Web Push handlers if present
 try {
@@ -131,20 +163,37 @@ if (!hasWorkbox) {
 
     if (isMetadata) {
       event.respondWith(
-        caches.open(METADATA_CACHE_NAME).then(async (cache) => {
-          const cachedResponse = await cache.match(request);
+        (async () => {
+          let cache = null;
+          let cachedResponse = null;
+          try {
+            cache = await caches.open(METADATA_CACHE_NAME);
+            cachedResponse = await cache.match(request);
+          } catch {
+            cache = null;
+          }
+
           const networkFetch = fetch(request)
             .then((networkResponse) => {
-              if (networkResponse && networkResponse.status === 200) {
-                cache.put(request, networkResponse.clone());
+              if (cache && isResponse(networkResponse) && networkResponse.status === 200) {
+                try {
+                  const clone = networkResponse.clone();
+                  Promise.resolve(cache.put(request, clone)).catch(() => {});
+                } catch {
+                  // Ignore cache write failures; the network response is still usable.
+                }
               }
-              return networkResponse;
+              return isResponse(networkResponse) ? networkResponse : null;
             })
             .catch(() => null);
 
           // Return cached immediately if present, otherwise await network
-          return cachedResponse || (await networkFetch);
-        })
+          if (isResponse(cachedResponse)) return cachedResponse;
+
+          const networkResponse = await networkFetch;
+          if (networkResponse) return networkResponse;
+          return offlineJsonResponse();
+        })()
       );
       return;
     }
@@ -152,50 +201,80 @@ if (!hasWorkbox) {
     // Pattern B: Other API endpoints -> Network-First
     if (url.pathname.startsWith('/api/')) {
       event.respondWith(
-        fetch(request)
-          .then((response) => {
-            if (response && response.status === 200) {
-              const clone = response.clone();
-              caches.open(API_CACHE_NAME).then((cache) => cache.put(request, clone));
+        (async () => {
+          try {
+            const response = await fetch(request);
+            if (isResponse(response)) {
+              if (response.status === 200) {
+                try {
+                  const clone = response.clone();
+                  Promise.resolve(
+                    caches.open(API_CACHE_NAME).then((cache) => cache.put(request, clone))
+                  ).catch(() => {});
+                } catch {
+                  // Ignore cache write failures; the network response is still usable.
+                }
+              }
+              return response;
             }
-            return response;
-          })
-          .catch(async () => {
+          } catch {
+            // Fall through to the cache and offline response below.
+          }
+
+          try {
             const cached = await caches.match(request);
-            if (cached) return cached;
-            return new Response(
-              JSON.stringify({
-                success: false,
-                offline: true,
-                error: 'Network connection unavailable. Operating in offline mode.',
-              }),
-              { status: 503, headers: { 'Content-Type': 'application/json' } }
-            );
-          })
+            if (isResponse(cached)) return cached;
+          } catch {
+            // Ignore cache lookup failures and return the offline response.
+          }
+          return offlineJsonResponse();
+        })()
       );
       return;
     }
 
     // Pattern C: Static Assets & App Bundles -> Cache-First
     event.respondWith(
-      caches.match(request).then((cachedResponse) => {
-        if (cachedResponse) return cachedResponse;
+      (async () => {
+        try {
+          const cachedResponse = await caches.match(request);
+          if (isResponse(cachedResponse)) return cachedResponse;
+        } catch {
+          // Ignore cache lookup failures and try the network.
+        }
 
-        return fetch(request)
-          .then((networkResponse) => {
-            if (networkResponse && networkResponse.status === 200) {
-              const clone = networkResponse.clone();
-              caches.open(STATIC_CACHE_NAME).then((cache) => cache.put(request, clone));
+        try {
+          const networkResponse = await fetch(request);
+          if (isResponse(networkResponse)) {
+            if (networkResponse.status === 200) {
+              try {
+                const clone = networkResponse.clone();
+                Promise.resolve(
+                  caches.open(STATIC_CACHE_NAME).then((cache) => cache.put(request, clone))
+                ).catch(() => {});
+              } catch {
+                // Ignore cache write failures; the network response is still usable.
+              }
             }
             return networkResponse;
-          })
-          .catch(() => {
-            // Fallback to index.html for SPA client navigation
-            if (request.headers.get('accept')?.includes('text/html')) {
-              return caches.match('/index.html');
-            }
-          });
-      })
+          }
+        } catch {
+          // Fall through to the offline fallback below.
+        }
+
+        // Fallback to the cached app shell for SPA client navigation
+        const acceptsHtml = request.headers.get('accept')?.includes('text/html');
+        if (acceptsHtml) {
+          try {
+            const cachedShell = (await caches.match('/index.html')) || (await caches.match('/'));
+            if (isResponse(cachedShell)) return cachedShell;
+          } catch {
+            // Ignore cache lookup failures and return the offline navigation page.
+          }
+          return offlineTextResponse(OFFLINE_NAVIGATION_MESSAGE, true);
+        }
+        return offlineTextResponse(OFFLINE_ASSET_MESSAGE);
+      })()
     );
   });
 }
